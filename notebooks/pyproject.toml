@@ -1,5 +1,5 @@
 [project]
 name = "vgi-ecb-notebooks"
-version = "0.2.0"
+version = "0.2.1"
 requires-python = ">=3.11,<3.15"
 dependencies = ["vgi-example-notebooks[runner] @ git+https://github.com/Query-farm/vgi-example-notebooks@v0.3.16"]
