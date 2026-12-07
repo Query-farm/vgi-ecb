@@ -120,5 +120,48 @@ SELECT s.frequency, f.name AS frequency_name, s.series_key FROM ecb.main.series(
 ----
 D	Daily	D.USD.EUR.SP00.A
 
+# key component discovery
+query TTTT
+SELECT dimension, position, code, name FROM ecb.main.dimension_codes('EXR', dimension := 'CURRENCY') ORDER BY code;
+----
+CURRENCY	2	EUR	Euro
+CURRENCY	2	JPY	Japanese yen
+CURRENCY	2	USD	US dollar
+
+# all enumerated dimensions
+query TT
+SELECT dimension, count(*) FROM ecb.main.dimension_codes('EXR') GROUP BY dimension ORDER BY dimension;
+----
+CURRENCY	3
+CURRENCY_DENOM	3
+EXR_SUFFIX	1
+EXR_TYPE	1
+FREQ	2
+
+# time is not a key code
+query T
+SELECT count(*) FROM ecb.main.dimension_codes('EXR', dimension := 'TIME_PERIOD');
+----
+0
+
+# SQL argument discovery hints
+query TT
+SELECT arg_name, arg_description LIKE '%dimension_codes%' FROM vgi_function_arguments(catalog := 'ecb') WHERE function_name = 'observations' AND arg_name = 'key';
+----
+key	true
+
+# SQL period pattern
+query TT
+SELECT arg_name, arg_pattern IS NOT NULL FROM vgi_function_arguments(catalog := 'ecb') WHERE function_name = 'observations' AND arg_name IN ('start_period', 'end_period') ORDER BY arg_name;
+----
+end_period	true
+start_period	true
+
+# unknown dimension has a discovery hint
+statement error
+SELECT * FROM ecb.main.dimension_codes('EXR', dimension := 'NO_SUCH_DIMENSION');
+----
+available dimensions: FREQ, CURRENCY
+
 statement ok
 DETACH ecb;

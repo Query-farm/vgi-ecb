@@ -21,6 +21,7 @@ NS = {
 }
 IDENTIFIER = r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"
 KEY = r"^[A-Za-z0-9_+-]*(?:\.[A-Za-z0-9_+-]*)*$"
+PERIOD = r"^(?:\d{4}(?:-(?:S[12]|Q[1-4]|W(?:0[1-9]|[1-4]\d|5[0-3])|(?:0[1-9]|1[0-2])(?:-\d{2})?))?)?$"
 STRUCTURE_MIME = "application/vnd.sdmx.structure+xml;version=2.1"
 DATA_MIME = "application/vnd.sdmx.genericdata+xml;version=2.1"
 
@@ -34,12 +35,8 @@ def identifier(value: str) -> str:
 
 def period(value: str) -> str:
     """Accept documented SDMX reporting-period bounds."""
-    if (
-        value
-        and re.fullmatch(r"\d{4}(?:-(?:S[12]|Q[1-4]|W(?:0[1-9]|[1-4]\d|5[0-3])|(?:0[1-9]|1[0-2])(?:-\d{2})?))?", value)
-        is None
-    ):
-        raise ApiError("Period bounds must use SDMX year, half-year, quarter, month, week or ISO date format")
+    if re.fullmatch(PERIOD, value) is None:
+        raise ApiError("Use an SDMX period: 2024, 2024-S1, 2024-Q1, 2024-01, 2024-W01 or 2024-01-02; empty is open")
     if len(value) == 10:
         iso_date(value)
     return value

@@ -198,6 +198,83 @@ def test_discovery(ecb_client: Client, api: ApiServer) -> None:
     assert all("structure+xml;version=2.1" in r["accept"] for r in api.requests)
 
 
+def test_dimension_codes_discovery(ecb_client: Client, api: ApiServer) -> None:
+    rows = table(ecb_client, "dimension_codes", "EXR").to_pylist()
+    assert len(rows) == 10
+    assert {r["dimension"] for r in rows} == {"FREQ", "CURRENCY", "CURRENCY_DENOM", "EXR_TYPE", "EXR_SUFFIX"}
+    usd = next(r for r in rows if r["dimension"] == "CURRENCY" and r["code"] == "USD")
+    assert (usd["position"], usd["name"], usd["codelist_agency"], usd["codelist_version"]) == (
+        2,
+        "US dollar",
+        "ECB",
+        "1.0",
+    )
+    assert len(api.requests) == 1
+    assert api.requests[0]["path"] == "/dataflow/ECB/EXR/latest"
+    assert api.requests[0]["query"] == {"references": ["all"]}
+    filtered = table(ecb_client, "dimension_codes", "EXR", dimension="CURRENCY", language="de", max_rows=2)
+    assert filtered["name"].to_pylist() == ["Euro", "US dollar"]  # English fallback, explicit cap
+    assert table(ecb_client, "dimension_codes", "EXR", dimension="TIME_PERIOD").num_rows == 0
+    with pytest.raises(Exception, match=r"Unknown dimension.*available dimensions: FREQ, CURRENCY"):
+        table(ecb_client, "dimension_codes", "EXR", dimension="currency")
+
+
+def test_dimension_codes_resolves_exact_references(monkeypatch: pytest.MonkeyPatch) -> None:
+    import copy
+
+    from ecb_worker import functions
+    from ecb_worker.api import NS
+    from ecb_worker.functions import DimensionCodeArgs, DimensionCodes
+    from ecb_worker.transport import ApiError
+    from ecb_worker.xml import parse_xml
+    from test.mock_api.api_server import add, metadata
+
+    root = parse_xml(metadata())
+    lists = root.find(".//s:Codelists", NS)
+    assert lists is not None
+    original = next(n for n in lists if n.get("id") == "CL_CURRENCY")
+    target = copy.deepcopy(original)
+    target.set("agencyID", "OTHER")
+    target.set("version", "2.0")
+    lists.append(target)
+    # Include the same ID and version under another agency, and a newer version.
+    wrong = copy.deepcopy(target)
+    wrong.set("agencyID", "ECB")
+    lists.append(wrong)
+    newer = copy.deepcopy(target)
+    newer.set("version", "3.0")
+    lists.append(newer)
+    currency = root.find('.//s:Dimension[@id="CURRENCY"]', NS)
+    assert currency is not None
+    ref = currency.find("s:LocalRepresentation/s:Enumeration/Ref", NS)
+    assert ref is not None
+    ref.set("agencyID", "OTHER")
+    ref.set("version", "2.0")
+    usd = target.find('s:Code[@id="USD"]', NS)
+    assert usd is not None
+    add(usd, "c:Name", {"{http://www.w3.org/XML/1998/namespace}lang": "de"}, "US-Dollar fixture")
+    add(add(usd, "s:Parent"), "Ref", {"id": "EUR"})
+    monkeypatch.setattr(functions, "request", lambda *a, **kw: root)
+    args = DimensionCodeArgs(
+        flow="EXR", dimension="CURRENCY", language="de", agency="ECB", version="latest", max_rows=100000
+    )
+    rows = DimensionCodes.fetch(args)
+    assert rows[1]["name"] == "US-Dollar fixture"
+    assert rows[1]["parent_code"] == "EUR"
+    assert all(r["codelist_agency"] == "OTHER" and r["codelist_version"] == "2.0" for r in rows)
+    lists.append(copy.deepcopy(target))
+    with pytest.raises(ApiError, match=r"ambiguous or missing referenced code list.*OTHER:CL_CURRENCY"):
+        DimensionCodes.fetch(args)
+    lists.remove(lists[-1])
+    lists.remove(target)
+    with pytest.raises(ApiError, match=r"ambiguous or missing referenced code list.*OTHER:CL_CURRENCY"):
+        DimensionCodes.fetch(args)
+    representation = currency.find("s:LocalRepresentation", NS)
+    assert representation is not None
+    currency.remove(representation)
+    assert DimensionCodes.fetch(args) == []  # Non-enumerated dimensions have no code rows.
+
+
 def test_observations_and_source_filters(ecb_client: Client, api: ApiServer) -> None:
     result = table(ecb_client, "observations", "EXR", "D.USD.EUR.SP00.A")
     assert result["value_text"].to_pylist() == ["1.10", None, "1.20"]

@@ -44,6 +44,8 @@ def metadata() -> bytes:
     for codelist, entries in [
         ("CL_CURRENCY", [("EUR", "Euro"), ("USD", "US dollar"), ("JPY", "Japanese yen")]),
         ("CL_FREQ", [("D", "Daily"), ("M", "Monthly")]),
+        ("CL_EXR_TYPE", [("SP00", "Spot")]),
+        ("CL_EXR_SUFFIX", [("A", "Average")]),
     ]:
         codes = add(codelists, "s:Codelist", {"id": codelist, "agencyID": "ECB", "version": "1.0"})
         for code, title in entries:

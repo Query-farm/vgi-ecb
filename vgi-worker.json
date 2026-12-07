@@ -149,6 +149,89 @@
           "Delete"
         ]
       ]
+    },
+    {
+      "name": "key component discovery",
+      "sql": "SELECT dimension, position, code, name FROM ecb.main.dimension_codes('EXR', dimension := 'CURRENCY') ORDER BY code",
+      "rows": [
+        [
+          "CURRENCY",
+          2,
+          "EUR",
+          "Euro"
+        ],
+        [
+          "CURRENCY",
+          2,
+          "JPY",
+          "Japanese yen"
+        ],
+        [
+          "CURRENCY",
+          2,
+          "USD",
+          "US dollar"
+        ]
+      ]
+    },
+    {
+      "name": "all enumerated dimensions",
+      "sql": "SELECT dimension, count(*) FROM ecb.main.dimension_codes('EXR') GROUP BY dimension ORDER BY dimension",
+      "rows": [
+        [
+          "CURRENCY",
+          3
+        ],
+        [
+          "CURRENCY_DENOM",
+          3
+        ],
+        [
+          "EXR_SUFFIX",
+          1
+        ],
+        [
+          "EXR_TYPE",
+          1
+        ],
+        [
+          "FREQ",
+          2
+        ]
+      ]
+    },
+    {
+      "name": "time is not a key code",
+      "sql": "SELECT count(*) FROM ecb.main.dimension_codes('EXR', dimension := 'TIME_PERIOD')",
+      "rows": [
+        [
+          0
+        ]
+      ]
+    },
+    {
+      "name": "SQL argument discovery hints",
+      "sql": "SELECT arg_name, arg_description LIKE '%dimension_codes%' FROM vgi_function_arguments(catalog := 'ecb') WHERE function_name = 'observations' AND arg_name = 'key'",
+      "rows": [
+        [
+          "key",
+          true
+        ]
+      ]
+    },
+    {
+      "name": "SQL period pattern",
+      "sql": "SELECT arg_name, arg_pattern IS NOT NULL FROM vgi_function_arguments(catalog := 'ecb') WHERE function_name = 'observations' AND arg_name IN ('start_period', 'end_period') ORDER BY arg_name",
+      "rows": [
+        [
+          "end_period",
+          true
+        ],
+        [
+          "start_period",
+          true
+        ]
+      ]
     }
   ],
   "error_checks": [
@@ -171,6 +254,11 @@
       "name": "reversed bounds",
       "sql": "SELECT * FROM ecb.main.observations('EXR', 'D.USD.EUR.SP00.A', start_period := '2025', end_period := '2024')",
       "message": "must not be after"
+    },
+    {
+      "name": "unknown dimension has a discovery hint",
+      "sql": "SELECT * FROM ecb.main.dimension_codes('EXR', dimension := 'NO_SUCH_DIMENSION')",
+      "message": "available dimensions: FREQ, CURRENCY"
     }
   ],
   "live_checks": [
@@ -217,6 +305,20 @@
         [
           4,
           "1.0919"
+        ]
+      ]
+    },
+    {
+      "name": "live dimension codes resolve versioned references",
+      "sql": "SELECT dimension, position, code, name, codelist_agency, codelist_version FROM ecb.main.dimension_codes('EXR', dimension := 'CURRENCY') WHERE code = 'USD'",
+      "rows": [
+        [
+          "CURRENCY",
+          2,
+          "USD",
+          "US dollar",
+          "ECB",
+          "1.0"
         ]
       ]
     }

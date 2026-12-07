@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Annotated, Any, ClassVar
+from xml.etree.ElementTree import Element
 
 import pyarrow as pa
 from vgi.arguments import Arg
@@ -13,7 +14,7 @@ from vgi.metadata import FunctionExample
 from vgi.table_function import BindParams, OutputCollector, ProcessParams, TableFunctionGenerator, init_single_worker
 from vgi_rpc import ArrowSerializableDataclass
 
-from .api import IDENTIFIER, KEY, NS, identifier, label, observation_rows, period, request
+from .api import IDENTIFIER, KEY, NS, PERIOD, identifier, label, observation_rows, period, request
 from .meta import column, function_meta
 from .transport import ApiError
 from .values import integer, source_json, timestamp
@@ -50,6 +51,16 @@ CODES = pa.schema(
         column("description", pa.string(), "Translated code description when supplied."),
         column("parent_code", pa.string(), "Parent code for hierarchical classifications, if supplied."),
         column("attributes_json", pa.string(), "Original code XML attributes."),
+    ]
+)
+DIMENSION_CODES = pa.schema(
+    [
+        column("flow", pa.string(), "Requested dataflow identifier from datasets()."),
+        *[
+            DIMENSIONS.field(name)
+            for name in ("dimension", "position", "codelist", "codelist_agency", "codelist_version")
+        ],
+        *CODES,
     ]
 )
 SERIES = pa.schema(
@@ -112,9 +123,23 @@ USD_FREQUENCIES = FunctionExample(
 class BaseArgs:
     """Maintaining agency, version and a bounded output size."""
 
-    agency: Annotated[str, Arg("agency", default="ECB", pattern=IDENTIFIER, doc="Maintaining SDMX agency identifier.")]
+    agency: Annotated[
+        str,
+        Arg(
+            "agency",
+            default="ECB",
+            pattern=IDENTIFIER,
+            doc="Case-sensitive dataflow agency from ecb.main.datasets().agency; normally ECB.",
+        ),
+    ]
     version: Annotated[
-        str, Arg("version", default="latest", pattern=IDENTIFIER, doc="Published artifact version or latest.")
+        str,
+        Arg(
+            "version",
+            default="latest",
+            pattern=IDENTIFIER,
+            doc="Dataflow version from ecb.main.datasets().version (e.g. 1.0), or latest for the newest version.",
+        ),
     ]
     max_rows: Annotated[
         int,
@@ -137,7 +162,15 @@ class DatasetArgs(BaseArgs):
 
     flow: Annotated[
         str,
-        Arg("flow", default="all", pattern=IDENTIFIER, doc="Dataflow identifier; all discovers the agency's catalog."),
+        Arg(
+            "flow",
+            default="all",
+            pattern=IDENTIFIER,
+            doc=(
+                "Case-sensitive dataflow ID (e.g. EXR). Start with ecb.main.datasets() to list IDs; all "
+                "lists the agency's flows."
+            ),
+        ),
     ]
     language: Annotated[
         str,
@@ -145,7 +178,10 @@ class DatasetArgs(BaseArgs):
             "language",
             default="en",
             pattern=r"^[a-z]{2}$",
-            doc="Preferred metadata language; falls back to English or the first available label.",
+            doc=(
+                "Two lowercase language letters, e.g. en, de or fr. Labels fall back to English, then the "
+                "first available translation."
+            ),
         ),
     ]
 
@@ -154,7 +190,14 @@ class DatasetArgs(BaseArgs):
 class FlowArgs(BaseArgs):
     """One dataflow's structure."""
 
-    flow: Annotated[str, Arg(0, pattern=IDENTIFIER, doc="Dataflow identifier returned by datasets(), for example EXR.")]
+    flow: Annotated[
+        str,
+        Arg(
+            0,
+            pattern=IDENTIFIER,
+            doc="Case-sensitive dataflow ID from SELECT flow, name FROM ecb.main.datasets(); for example EXR.",
+        ),
+    ]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -162,12 +205,77 @@ class CodeArgs(BaseArgs):
     """A published code list."""
 
     codelist: Annotated[
-        str, Arg(0, pattern=IDENTIFIER, doc="Code-list identifier returned by dimensions(), for example CL_CURRENCY.")
+        str,
+        Arg(
+            0,
+            pattern=IDENTIFIER,
+            doc=(
+                "Case-sensitive codelist from ecb.main.dimensions(flow), e.g. CL_CURRENCY. Or use "
+                "dimension_codes(flow) to resolve references automatically."
+            ),
+        ),
+    ]
+    agency: Annotated[
+        str,
+        Arg(
+            "agency",
+            default="ECB",
+            pattern=IDENTIFIER,
+            doc="Code-list agency from ecb.main.dimensions(flow).codelist_agency; may differ from the dataflow agency.",
+        ),
+    ]
+    version: Annotated[
+        str,
+        Arg(
+            "version",
+            default="latest",
+            pattern=IDENTIFIER,
+            doc=(
+                "Use codelist_version from ecb.main.dimensions(flow) to match its structure; latest "
+                "selects the newest code list instead."
+            ),
+        ),
     ]
     language: Annotated[
         str,
         Arg(
-            "language", default="en", pattern=r"^[a-z]{2}$", doc="Preferred code-label language with English fallback."
+            "language",
+            default="en",
+            pattern=r"^[a-z]{2}$",
+            doc=(
+                "Two lowercase language letters, e.g. en, de or fr. Falls back to English, then the first "
+                "available translation."
+            ),
+        ),
+    ]
+
+
+@dataclass(frozen=True, kw_only=True)
+class DimensionCodeArgs(FlowArgs):
+    """Resolve one flow's key dimensions to their versioned code lists."""
+
+    dimension: Annotated[
+        str,
+        Arg(
+            "dimension",
+            default="",
+            pattern=r"^(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?$",
+            doc=(
+                "Case-sensitive dimension ID from ecb.main.dimensions(flow), e.g. CURRENCY. Empty returns "
+                "codes for all enumerated non-time dimensions."
+            ),
+        ),
+    ]
+    language: Annotated[
+        str,
+        Arg(
+            "language",
+            default="en",
+            pattern=r"^[a-z]{2}$",
+            doc=(
+                "Two lowercase language letters, e.g. en, de or fr. Falls back to English, then the first "
+                "available translation."
+            ),
         ),
     ]
 
@@ -182,23 +290,46 @@ class DataArgs(FlowArgs):
             1,
             pattern=KEY,
             doc=(
-                "Dot-separated dimension values in dimensions() order; empty components are wildcards "
-                "and '+' selects alternatives."
+                "Build from ecb.main.dimension_codes(flow), ordered by position, excluding time. "
+                "Example EXR key: D.USD.EUR.SP00.A. Empty components are wildcards; '+' selects alternatives "
+                "(D.USD+JPY.EUR.SP00.A). Empty key selects all series. Use series(flow, key) to check "
+                "actual combinations."
             ),
         ),
     ]
     start_period: Annotated[
-        str, Arg("start_period", default="", doc="Inclusive native SDMX lower period bound; empty leaves it open.")
+        str,
+        Arg(
+            "start_period",
+            default="",
+            pattern=PERIOD,
+            doc=(
+                "Inclusive SDMX lower bound: 2024, 2024-S1, 2024-Q1, 2024-01, 2024-W01 or 2024-01-02. "
+                "Empty leaves it open."
+            ),
+        ),
     ]
     end_period: Annotated[
-        str, Arg("end_period", default="", doc="Inclusive native SDMX upper period bound; empty leaves it open.")
+        str,
+        Arg(
+            "end_period",
+            default="",
+            pattern=PERIOD,
+            doc=(
+                "Inclusive SDMX upper bound, using the same format as start_period (e.g. 2024-03 or "
+                "2024-03-31). Empty leaves it open."
+            ),
+        ),
     ]
     updated_after: Annotated[
         str,
         Arg(
             "updated_after",
             default="",
-            doc=("Only changes after this timezone-qualified ISO 8601 instant; empty disables incremental filtering."),
+            doc=(
+                "Only changes after a timezone-qualified ISO 8601 instant, e.g. 2024-01-01T00:00:00Z. "
+                "Empty disables incremental filtering."
+            ),
         ),
     ]
     include_history: Annotated[
@@ -257,6 +388,8 @@ class EcbFunction[T: BaseArgs](TableFunctionGenerator[T, State]):
             identifier(args.flow)
         if isinstance(args, CodeArgs):
             identifier(args.codelist)
+        if isinstance(args, DimensionCodeArgs) and args.dimension:
+            identifier(args.dimension)
         if isinstance(args, DataArgs):
             if len(args.key) > 4000 or re.fullmatch(KEY, args.key) is None:
                 raise ApiError("Invalid or oversized SDMX key")
@@ -342,7 +475,8 @@ class Dimensions(EcbFunction[FlowArgs]):
         "Discover ECB dimensions",
         (
             "Return the dataflow's series-key dimensions in their declared positions plus its "
-            "time dimension. Code-list references supply arguments for codes()."
+            "time dimension. Pass codelist, codelist_agency and codelist_version to codes(). "
+            "For codes and labels in one call, use dimension_codes(flow)."
         ),
         DIMENSIONS,
         (
@@ -356,40 +490,45 @@ class Dimensions(EcbFunction[FlowArgs]):
         """Resolve the flow's structure without relying on a hardcoded dimension order."""
         root = request(f"dataflow/{args.agency}/{args.flow}/{args.version}", [("references", "all")])
         assert root is not None
-        flows = [n for n in root.findall(".//s:Dataflows/s:Dataflow", NS) if n.get("id") == args.flow]
-        if len(flows) != 1:
-            raise ApiError("ECB returned an ambiguous or missing dataflow")
-        ref = flows[0].find("s:Structure/Ref", NS)
-        if ref is None:
-            raise ApiError("ECB dataflow is missing its structure reference")
-        structures = [
-            n
-            for n in root.findall(".//s:DataStructures/s:DataStructure", NS)
-            if all(n.get(k) == ref.get(k) for k in ("id", "agencyID", "version"))
-        ]
-        if len(structures) != 1:
-            raise ApiError("ECB response is missing the referenced data structure")
-        dimensions = structures[0].find("s:DataStructureComponents/s:DimensionList", NS)
-        if dimensions is None:
-            raise ApiError("ECB data structure is missing its dimensions")
-        result = []
-        for item in dimensions:
-            enumeration = item.find("s:LocalRepresentation/s:Enumeration/Ref", NS)
-            concept = item.find("s:ConceptIdentity/Ref", NS)
-            if not item.get("id"):
-                raise ApiError("ECB dimension is missing its identifier")
-            result.append(
-                {
-                    "dimension": item.get("id"),
-                    "position": integer(item.get("position"), optional=True),
-                    "is_time": item.tag.endswith("}TimeDimension"),
-                    "codelist": enumeration.get("id") if enumeration is not None else None,
-                    "codelist_agency": enumeration.get("agencyID") if enumeration is not None else None,
-                    "codelist_version": enumeration.get("version") if enumeration is not None else None,
-                    "concept": concept.get("id") if concept is not None else None,
-                }
-            )
-        return result
+        return dimension_rows(root, args.flow)
+
+
+def dimension_rows(root: Element, flow: str) -> list[dict[str, Any]]:
+    """Read key positions and exact code-list references from a resolved dataflow."""
+    flows = [n for n in root.findall(".//s:Dataflows/s:Dataflow", NS) if n.get("id") == flow]
+    if len(flows) != 1:
+        raise ApiError("ECB returned an ambiguous or missing dataflow")
+    ref = flows[0].find("s:Structure/Ref", NS)
+    if ref is None:
+        raise ApiError("ECB dataflow is missing its structure reference")
+    structures = [
+        n
+        for n in root.findall(".//s:DataStructures/s:DataStructure", NS)
+        if all(n.get(k) == ref.get(k) for k in ("id", "agencyID", "version"))
+    ]
+    if len(structures) != 1:
+        raise ApiError("ECB response is missing the referenced data structure")
+    dimensions = structures[0].find("s:DataStructureComponents/s:DimensionList", NS)
+    if dimensions is None:
+        raise ApiError("ECB data structure is missing its dimensions")
+    result = []
+    for item in dimensions:
+        enumeration = item.find("s:LocalRepresentation/s:Enumeration/Ref", NS)
+        concept = item.find("s:ConceptIdentity/Ref", NS)
+        if not item.get("id"):
+            raise ApiError("ECB dimension is missing its identifier")
+        result.append(
+            {
+                "dimension": item.get("id"),
+                "position": integer(item.get("position"), optional=True),
+                "is_time": item.tag.endswith("}TimeDimension"),
+                "codelist": enumeration.get("id") if enumeration is not None else None,
+                "codelist_agency": enumeration.get("agencyID") if enumeration is not None else None,
+                "codelist_version": enumeration.get("version") if enumeration is not None else None,
+                "concept": concept.get("id") if concept is not None else None,
+            }
+        )
+    return result
 
 
 class Codes(EcbFunction[CodeArgs]):
@@ -401,7 +540,8 @@ class Codes(EcbFunction[CodeArgs]):
         "Discover ECB dimension codes",
         (
             "List values, translated labels and optional hierarchy parents from one SDMX code "
-            "list. Use the agency and version returned by dimensions()."
+            "list. Use codelist_agency and codelist_version returned by dimensions() as agency and version. "
+            "The simpler dimension_codes(flow) resolves these references automatically."
         ),
         CODES,
         "SELECT code, name FROM ecb.main.codes('CL_CURRENCY') WHERE code IN ('USD','EUR') ORDER BY code",
@@ -415,19 +555,94 @@ class Codes(EcbFunction[CodeArgs]):
         lists = [n for n in root.findall(".//s:Codelists/s:Codelist", NS) if n.get("id") == args.codelist]
         if len(lists) != 1:
             raise ApiError("ECB returned an ambiguous or missing code list")
-        result = []
-        for item in lists[0].findall("s:Code", NS):
-            if not item.get("id"):
-                raise ApiError("ECB code list contains an invalid code")
-            parent = item.find("s:Parent/Ref", NS)
-            result.append(
+        return code_rows(lists[0], args.language)
+
+
+def code_rows(codelist: Element, language: str) -> list[dict[str, Any]]:
+    """Read translated codes from a single resolved maintained artifact."""
+    result = []
+    for item in codelist.findall("s:Code", NS):
+        if not item.get("id"):
+            raise ApiError("ECB code list contains an invalid code")
+        parent = item.find("s:Parent/Ref", NS)
+        result.append(
+            {
+                "code": item.get("id"),
+                "name": label(item, "Name", language),
+                "description": label(item, "Description", language),
+                "parent_code": parent.get("id") if parent is not None else None,
+                "attributes_json": source_json(item.attrib),
+            }
+        )
+    return result
+
+
+class DimensionCodes(EcbFunction[DimensionCodeArgs]):
+    """Discover key components with labels directly from a dataflow."""
+
+    FIXED_SCHEMA = DIMENSION_CODES
+    Meta = function_meta(
+        "dimension_codes",
+        "Discover ECB key values by dimension",
+        (
+            "Start with datasets() to choose a flow, then call dimension_codes(flow) to list its "
+            "non-time key dimensions, positions, codes and labels. Optional dimension selects one "
+            "dimension, e.g. CURRENCY. Resolves each code list's exact agency and version from the "
+            "data structure in one metadata request. Code lists describe allowed component values, "
+            "not which combinations have data: use series(flow, key) to find existing series, then "
+            "observations(flow, key) for values. Time and non-enumerated dimensions have no code rows."
+        ),
+        DIMENSION_CODES,
+        "SELECT dimension, position, code, name FROM ecb.main.dimension_codes('EXR', dimension := 'CURRENCY') "
+        "WHERE code IN ('USD', 'EUR') ORDER BY code",
+        extra_examples=(
+            FunctionExample(
+                description="Discover every enumerated key component of the exchange-rate dataflow",
+                sql=(
+                    "SELECT dimension, position, code, name FROM ecb.main.dimension_codes('EXR') ORDER BY "
+                    "position, code"
+                ),
+            ),
+        ),
+    )
+
+    @classmethod
+    def fetch(cls, args: DimensionCodeArgs) -> list[dict[str, Any]]:
+        """Join dimensions to exact code-list references without one request per dimension."""
+        root = request(f"dataflow/{args.agency}/{args.flow}/{args.version}", [("references", "all")])
+        assert root is not None
+        dimensions = dimension_rows(root, args.flow)
+        if args.dimension and not any(d["dimension"] == args.dimension for d in dimensions):
+            available = ", ".join(d["dimension"] for d in dimensions)
+            raise ApiError(
+                f"Unknown dimension {args.dimension!r} for {args.flow}; available dimensions: {available}. "
+                "Use ecb.main.dimensions(flow) to inspect positions and code-list references."
+            )
+        codelists = root.findall(".//s:Codelists/s:Codelist", NS)
+        result: list[dict[str, Any]] = []
+        for dimension in dimensions:
+            if dimension["is_time"] or not dimension["codelist"]:
+                continue
+            if args.dimension and dimension["dimension"] != args.dimension:
+                continue
+            matches = [
+                node
+                for node in codelists
+                if (node.get("id"), node.get("agencyID"), node.get("version"))
+                == (dimension["codelist"], dimension["codelist_agency"], dimension["codelist_version"])
+            ]
+            if len(matches) != 1:
+                raise ApiError(
+                    f"ECB response has an ambiguous or missing referenced code list for {dimension['dimension']}: "
+                    f"{dimension['codelist_agency']}:{dimension['codelist']}({dimension['codelist_version']})"
+                )
+            result.extend(
                 {
-                    "code": item.get("id"),
-                    "name": label(item, "Name", args.language),
-                    "description": label(item, "Description", args.language),
-                    "parent_code": parent.get("id") if parent is not None else None,
-                    "attributes_json": source_json(item.attrib),
+                    "flow": args.flow,
+                    **{name: dimension[name] for name in DIMENSIONS.names if name not in {"is_time", "concept"}},
+                    **row,
                 }
+                for row in code_rows(matches[0], args.language)
             )
         return result
 
@@ -500,4 +715,4 @@ class Observations(EcbFunction[DataArgs]):
         return fetch_data(args)
 
 
-FUNCTIONS: list[type[Any]] = [Datasets, Dimensions, Codes, Series, Observations]
+FUNCTIONS: list[type[Any]] = [Datasets, Dimensions, Codes, DimensionCodes, Series, Observations]

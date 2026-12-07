@@ -70,7 +70,11 @@ CATALOG_DOC_LLM = (
     "original periods, units and source metadata. The upstream public data service needs "
     "no API key. SQL NULL arguments are rejected; missing source values become NULL. Use "
     "function arguments for source filtering; SQL WHERE filters are local. HTTP worker "
-    "access can require a bearer token."
+    "access can require a bearer token. Start with ecb.main.datasets() for flow IDs, "
+    "then ecb.main.dimension_codes(flow) for ordered key components and labels. "
+    "Check which key combinations have published series before retrieving observations. "
+    "Identifiers are case-sensitive. Code lists are live metadata, not fixed enums. "
+    "Inspect argument descriptions and patterns with vgi_function_arguments(catalog := 'ecb')."
 )
 CATALOG_SOURCES_MD = (
     "\n\n## Sources and references\n\n"

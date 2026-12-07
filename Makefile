@@ -21,7 +21,8 @@ build: ## Install the worker and dev tools into .venv
 	uv sync --locked
 
 tools: ## Install the pinned SQL test runner into .tools
-	@test -x $(HAYBARN_UNITTEST) || { uv venv -q $(TOOLS) && uv pip install -q -p $(TOOLS) haybarn-unittest==$(HAYBARN_VERSION); }
+	@test -d "$(TOOLS)" || uv venv -q "$(TOOLS)"
+	@uv pip install -q -p "$(TOOLS)" haybarn-unittest==$(HAYBARN_VERSION)
 
 fmt: ## Format the code
 	uv run ruff format src tests test examples ci
@@ -31,7 +32,7 @@ lint: build ## Static checks: ruff, mypy, pydoclint
 	uv run ruff format --check src tests test examples ci
 	uv run ruff check src tests test examples ci
 	uv run mypy
-	uvx pydoclint --config=pyproject.toml src
+	uvx --python "$(CURDIR)/.venv/bin/python" pydoclint --config=pyproject.toml src
 
 test-unit: build ## Unit tests (pytest)
 	uv run pytest -q
